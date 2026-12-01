@@ -1,0 +1,35 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# local runtime state
+netcut_state.json
+*.log
+
+# build artifacts
+build/
+dist/
+*.toc
+*.pkg
+*.manifest
+
+# optional downloaded vendor database
+data/nmap-mac-prefixes
+data/oui.csv
+data/manuf
+
+# OS noise
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# unrelated local workspace content (never publish)
+/Android Tools/
+/codm_stage1/
+/codm_work/
+/Project/
+/.freebuff/
+/R3DNETWORK-main.zip

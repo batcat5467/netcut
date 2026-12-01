@@ -1,0 +1,2 @@
+# Placeholder so the data directory exists in the repository.
+# Run `python tools/fetch_oui.py` to download the full vendor database here.
