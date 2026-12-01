@@ -1,5 +1,8 @@
 # netcut
 
+[![Download](https://img.shields.io/github/v/release/batcat5467/netcut?label=download&color=22d3ee)](https://github.com/batcat5467/netcut/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-8b5cf6.svg)](LICENSE)
+
 A free, open-source LAN control panel for your own network. Scan every device,
 cut or throttle any of them, whitelist what must never be touched, and watch
 live throughput — all from one dark desktop window.
@@ -12,18 +15,17 @@ No router login. No cloud. No accounts. Just ARP.
 
 ## Get the app
 
-### Windows — prebuilt executable
+### Windows — download the ready build
+
+**[⬇ Download netcut v1.0.0 for Windows (64-bit)](https://github.com/batcat5467/netcut/releases/latest)**
 
 1. Install **[Npcap](https://npcap.com/#download)** and tick
    **“Install Npcap in WinPcap API-compatible Mode”**.
-2. Run **`Netcut.exe`** and accept the administrator prompt. That is all — Python
-   is not required.
+2. Unzip the download, run **`Netcut.exe`**, and accept the administrator prompt.
+   That is all — Python is not required.
 
 The exe is a single portable file. Settings are stored per user in
 `%APPDATA%\netcut\netcut_state.json`.
-
-A ready-to-share bundle (exe + LICENSE + short guide) is produced at
-`dist\Netcut-v1.0.0-win64.zip` by the build step.
 
 ### From source
 
@@ -149,6 +151,13 @@ Interactive commands: `scan`, `list`, `cut <ip|index|all>`, `resume <ip|index|al
 `protect on|off`, `watch`, `export <file>`, `info`, `reset`, `quit`.
 
 ## How it works
+
+**No router login.** Devices on a LAN reach each other through ARP (IPv4) and
+neighbor discovery (IPv6) — unauthenticated link-layer protocols that any host on
+the segment may speak. netcut answers on the gateway's behalf, telling the target
+"the gateway is at my MAC" and telling the gateway "the target is at my MAC", so
+the traffic flows through this PC. Nothing is configured on the router and no
+credentials are ever used.
 
 **Discovery.** A broadcast ARP request is sent to every address in the subnet;
 replies are parsed directly from the ARP layer (some Windows Wi-Fi captures wrap
