@@ -75,6 +75,12 @@ CYN = "\033[36m"
 BCAST = "ff:ff:ff:ff:ff:ff"
 ZERO = "00:00:00:00:00:00"
 
+# When one or more devices are marked "priority", every other controllable
+# device is throttled to this ceiling (kbps) so the priority devices keep the
+# shared uplink. A router-free tool cannot grant priority directly; it makes
+# room by capping the rest.
+PRIORITY_OTHERS_KBPS = 1000.0
+
 # ---------------------------------------------------------------------------
 # OUI -> vendor (high-confidence subset). Load the full IEEE list with --oui.
 # ---------------------------------------------------------------------------
@@ -498,6 +504,7 @@ class Host:
     protected: bool = False
     poisoned: bool = False
     whitelisted: bool = False
+    priority: bool = False
     limit_kbps: float = 0.0
     alias: str = ""
     device_type: str = ""
@@ -557,6 +564,9 @@ class Engine:
         self.state = self._load_state()
         self.hosts: dict[str, Host] = {}
         self.active: set[str] = set()
+        # Devices we throttled on behalf of priority mode, so we can lift
+        # exactly those again (never a limit the user set by hand).
+        self._priority_limited: set[str] = set()
         self.protect_on = False
         self.paused = False
         self._stop = threading.Event()
@@ -605,11 +615,12 @@ class Engine:
                     if isinstance(data, dict):
                         data.setdefault("aliases", {})
                         data.setdefault("whitelist", [])
+                        data.setdefault("priority", [])
                         data.setdefault("names", {})
                         return data
             except Exception:
                 continue
-        return {"aliases": {}, "whitelist": [], "names": {}}
+        return {"aliases": {}, "whitelist": [], "priority": [], "names": {}}
 
     def _save_state(self) -> None:
         try:
@@ -646,7 +657,68 @@ class Engine:
         self._save_state()
         if value and host.poisoned:
             self.release(ip)
+        if value and host.priority:
+            # whitelisting a device also drops it from priority targeting
+            self.set_priority(ip, False)
+        else:
+            self._apply_priority()
         return f"{ip} {'whitelisted' if value else 'un-whitelisted'}"
+
+    # -- priority (favour a device by throttling everyone else) ---------------
+    def set_priority(self, ip: str, value: bool) -> str:
+        host = self.hosts.get(ip)
+        if not host:
+            return f"unknown host {ip}"
+        if host.protected:
+            return f"refusing to prioritize protected host {ip} (self/gateway)"
+        host.priority = bool(value)
+        mac = host.mac.lower()
+        chosen = set(self.state.get("priority", []))
+        if value:
+            chosen.add(mac)
+            # a favoured device must not itself be cut or throttled
+            if host.poisoned:
+                self.release(ip)
+            host.limit_kbps = 0.0
+            self._priority_limited.discard(ip)
+        else:
+            chosen.discard(mac)
+        self.state["priority"] = sorted(chosen)
+        self._save_state()
+        self._apply_priority()
+        if value:
+            return f"{ip} prioritized (others capped at {PRIORITY_OTHERS_KBPS:g} kbps)"
+        return f"{ip} no longer prioritized"
+
+    def _eligible_for_priority_throttle(self, host: Host) -> bool:
+        """A device we may freely cap to make room for the priority ones:
+        not self/gateway, not trusted, not itself a priority device, and not
+        already under a cut or limit the user set by hand."""
+        if host.protected or host.whitelisted or host.priority:
+            return False
+        if host.poisoned and host.ip not in self._priority_limited:
+            return False  # user is already controlling it; leave it alone
+        return True
+
+    def _apply_priority(self) -> None:
+        """Reconcile priority mode: if any device is favoured, cap every other
+        eligible device; otherwise lift exactly the caps we added."""
+        with self._lock:
+            hosts = list(self.hosts.values())
+        if any(h.priority for h in hosts):
+            for host in hosts:
+                if self._eligible_for_priority_throttle(host):
+                    self._priority_limited.add(host.ip)
+                    self.set_limit(host.ip, PRIORITY_OTHERS_KBPS)
+        else:
+            for ip in list(self._priority_limited):
+                self._priority_limited.discard(ip)
+                host = self.hosts.get(ip)
+                if host is None:
+                    continue
+                host.limit_kbps = 0.0
+                if host.poisoned:
+                    self.release(ip)
 
     # -- discovery -----------------------------------------------------------
     def resolve_gateway(self) -> None:
@@ -690,6 +762,7 @@ class Engine:
                 names = {}
 
         whitelist = set(self.state.get("whitelist", []))
+        prioritized = set(self.state.get("priority", []))
         with self._lock:
             for ip, mac in found.items():
                 existing = self.hosts.get(ip)
@@ -703,6 +776,7 @@ class Engine:
                 mac_key = mac.lower()
                 existing.alias = self.state.get("aliases", {}).get(mac_key, "")
                 existing.whitelisted = mac_key in whitelist
+                existing.priority = mac_key in prioritized
                 resolved = names.get(ip, "")
                 if resolved:
                     existing.hostname = resolved
@@ -722,6 +796,9 @@ class Engine:
                     del self.hosts[ip]
                     self.active.discard(ip)
         self._save_state()
+        # Fold any newly-seen devices into priority mode so a favoured host
+        # keeps its edge as the network changes under it.
+        self._apply_priority()
         # Map IPv6 neighbours in the background so a cut can sever v6 the
         # instant it is requested, without waiting to observe live traffic.
         self._probe_v6_async()
@@ -1399,6 +1476,7 @@ class Engine:
                     "device_type": h.device_type,
                     "protected": h.protected,
                     "whitelisted": h.whitelisted,
+                    "priority": h.priority,
                     "poisoned": h.poisoned,
                     "heartbeat": h.last_seen,
                     "limit": h.limit_kbps,
@@ -1719,6 +1797,7 @@ commands:
   list, ls                show the host table
   cut <ip|index|all>      poison a host so its traffic drops
   resume <ip|index|all>   restore a host's connectivity
+  priority <ip> [on|off]  favour a host by capping everyone else
   protect [on|off]        lock your ARP entries / watch for spoofing
   stats [on|off]          start or stop per-host byte counters
   watch                   live bandwidth table (ctrl+c to return)
@@ -1825,6 +1904,17 @@ def run_shell(engine: Engine) -> None:
                 print("usage: export <file.json>")
                 continue
             print(engine.export(args[0]))
+        elif cmd in ("priority", "prio"):
+            if not args:
+                print("usage: priority <ip|index|all> [on|off]")
+                continue
+            targets = engine.resolve_targets(args[0])
+            if not targets:
+                print(f"no host matches {args[0]}")
+                continue
+            want = args[1].lower() in ("on", "yes", "1", "true") if len(args) > 1 else True
+            for ip in targets:
+                print(engine.set_priority(ip, want))
         elif cmd == "reset":
             engine.reset_stats()
             print("counters zeroed")

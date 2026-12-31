@@ -23,12 +23,15 @@ from netcut import (
 
 # --- OUI ---------------------------------------------------------------------
 def test_oui_known_prefix():
-    assert oui_lookup("A4:83:E7:11:22:33") == "Apple"
-    assert oui_lookup("b8:27:eb:00:00:01") == "Raspberry Pi"
+    # Vendor strings differ between the bundled fallback table and the full
+    # IEEE table fetched at build time, so match on the stable prefix.
+    assert oui_lookup("A4:83:E7:11:22:33").startswith("Apple")
+    assert oui_lookup("b8:27:eb:00:00:01").startswith("Raspberry Pi")
 
 
 def test_oui_unknown_prefix_is_blank():
-    assert oui_lookup("00:00:00:00:00:00") == ""
+    # locally-administered address: the IEEE never assigns it, so it stays blank
+    assert oui_lookup("02:00:00:00:00:00") == ""
 
 
 def test_oui_extra_table_wins_and_is_case_insensitive():
@@ -196,3 +199,103 @@ def test_gateway_link_local_prefers_learned():
     assert eng.gateway_link_local().startswith("fe80::")  # EUI-64 fallback
     eng._gateway_ll = "fe80::1"
     assert eng.gateway_link_local() == "fe80::1"
+
+
+# --- priority (favour a device by throttling everyone else) ------------------
+def _priority_engine() -> tuple[Engine, dict]:
+    """Bare engine wired for priority logic. set_limit/release are replaced by
+    recorders so nothing touches the network."""
+    import threading
+
+    eng = _bare_engine()
+    eng._lock = threading.Lock()
+    eng._priority_limited = set()
+    eng.state = {"priority": []}
+    eng._save_state = lambda: None
+    calls = {"limit": [], "release": []}
+
+    def fake_limit(ip, kbps):
+        calls["limit"].append((ip, kbps))
+        host = eng.hosts.get(ip)
+        if host and kbps > 0:
+            host.poisoned = True
+            host.limit_kbps = kbps
+        return f"limit {ip}"
+
+    def fake_release(ip):
+        calls["release"].append(ip)
+        host = eng.hosts.get(ip)
+        if host:
+            host.poisoned = False
+        return f"release {ip}"
+
+    eng.set_limit = fake_limit
+    eng.release = fake_release
+    return eng, calls
+
+
+def test_priority_eligibility_rules():
+    eng, _ = _priority_engine()
+    plain = Host(ip="10.0.0.5", mac="cc:cc:cc:cc:cc:cc")
+    assert eng._eligible_for_priority_throttle(plain) is True
+    assert eng._eligible_for_priority_throttle(
+        Host(ip="10.0.0.1", mac="bb:bb:bb:bb:bb:bb", protected=True)) is False
+    assert eng._eligible_for_priority_throttle(
+        Host(ip="10.0.0.6", mac="dd:dd:dd:dd:dd:dd", whitelisted=True)) is False
+    assert eng._eligible_for_priority_throttle(
+        Host(ip="10.0.0.7", mac="ee:ee:ee:ee:ee:ee", priority=True)) is False
+    # a host the user cut/limited by hand is left alone...
+    manual = Host(ip="10.0.0.8", mac="ff:ff:ff:ff:ff:ff", poisoned=True)
+    assert eng._eligible_for_priority_throttle(manual) is False
+    # ...but one we throttled for priority stays ours to manage
+    eng._priority_limited.add("10.0.0.8")
+    assert eng._eligible_for_priority_throttle(manual) is True
+
+
+def test_apply_priority_caps_only_the_others():
+    eng, calls = _priority_engine()
+    eng.hosts = {
+        "10.0.0.1": Host(ip="10.0.0.1", mac="bb:bb:bb:bb:bb:bb", protected=True),
+        "10.0.0.5": Host(ip="10.0.0.5", mac="cc:cc:cc:cc:cc:cc", priority=True),
+        "10.0.0.6": Host(ip="10.0.0.6", mac="dd:dd:dd:dd:dd:dd"),
+        "10.0.0.7": Host(ip="10.0.0.7", mac="ee:ee:ee:ee:ee:ee", whitelisted=True),
+    }
+    eng._apply_priority()
+    capped = {ip for ip, _ in calls["limit"]}
+    assert capped == {"10.0.0.6"}                       # only the plain peer
+    assert all(kbps == netcut.PRIORITY_OTHERS_KBPS for _, kbps in calls["limit"])
+    assert eng._priority_limited == {"10.0.0.6"}
+
+
+def test_priority_off_restores_the_others():
+    eng, calls = _priority_engine()
+    eng.hosts = {
+        "10.0.0.5": Host(ip="10.0.0.5", mac="cc:cc:cc:cc:cc:cc", priority=True),
+        "10.0.0.6": Host(ip="10.0.0.6", mac="dd:dd:dd:dd:dd:dd"),
+    }
+    eng._apply_priority()
+    assert eng._priority_limited == {"10.0.0.6"}
+    # drop priority and reconcile: our cap must be lifted again
+    eng.hosts["10.0.0.5"].priority = False
+    eng._apply_priority()
+    assert "10.0.0.6" in calls["release"]
+    assert eng._priority_limited == set()
+    assert eng.hosts["10.0.0.6"].limit_kbps == 0.0
+
+
+def test_set_priority_refuses_protected_and_persists():
+    eng, _ = _priority_engine()
+    eng.hosts = {
+        "10.0.0.1": Host(ip="10.0.0.1", mac="bb:bb:bb:bb:bb:bb", protected=True),
+        "10.0.0.5": Host(ip="10.0.0.5", mac="cc:cc:cc:cc:cc:cc"),
+    }
+    assert "refusing" in eng.set_priority("10.0.0.1", True)
+    assert eng.hosts["10.0.0.1"].priority is False
+
+    eng.set_priority("10.0.0.5", True)
+    assert eng.hosts["10.0.0.5"].priority is True
+    assert "cc:cc:cc:cc:cc:cc" in eng.state["priority"]
+
+    eng.set_priority("10.0.0.5", False)
+    assert eng.hosts["10.0.0.5"].priority is False
+    assert eng.state["priority"] == []

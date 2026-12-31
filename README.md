@@ -50,6 +50,10 @@ python netcut_gui.py
   relay with per-direction token buckets, for IPv4 and IPv6.
 - **Timed cut** — right-click → *Cut for 60 seconds / 5 min / 15 min* and it
   restores itself automatically.
+- **Priority** — mark a device *Priority* and every other controllable device
+  is capped so the favoured one keeps the shared uplink. A router-free tool
+  cannot raise one device's priority directly, so it makes room by throttling
+  the rest; clearing priority lifts exactly those caps. Persisted by MAC.
 - **Ping** — live latency per device, refreshed in the background, with a Ping
   action for an immediate check.
 - **Wake-on-LAN** — wake a sleeping device straight from the table.
@@ -148,7 +152,7 @@ python netcut.py protect
 ```
 
 Interactive commands: `scan`, `list`, `cut <ip|index|all>`, `resume <ip|index|all>`,
-`protect on|off`, `watch`, `export <file>`, `info`, `reset`, `quit`.
+`priority <ip> [on|off]`, `protect on|off`, `watch`, `export <file>`, `info`, `reset`, `quit`.
 
 ## How it works
 
