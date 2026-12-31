@@ -1258,12 +1258,20 @@ class Engine:
                     host.rx += size
                 return
             if IPv6 in packet:
-                host = self.hosts.get(self._mac_by_v6.get(packet[IPv6].src, ""))
-                if not host and Ether in packet:
-                    mac = packet[Ether].src.lower()
-                    host = next((h for h in self.hosts.values() if h.mac.lower() == mac), None)
-                if host:
-                    host.tx += size
+                # Credit both directions to match the IPv4 branch, otherwise
+                # IPv6 downloads never show up in the per-host rate.
+                src_host = self.hosts.get(self._mac_by_v6.get(packet[IPv6].src, ""))
+                if not src_host and Ether in packet:
+                    smac = packet[Ether].src.lower()
+                    src_host = next((h for h in self.hosts.values() if h.mac.lower() == smac), None)
+                if src_host:
+                    src_host.tx += size
+                dst_host = self.hosts.get(self._mac_by_v6.get(packet[IPv6].dst, ""))
+                if not dst_host and Ether in packet:
+                    dmac = packet[Ether].dst.lower()
+                    dst_host = next((h for h in self.hosts.values() if h.mac.lower() == dmac), None)
+                if dst_host:
+                    dst_host.rx += size
 
     def reset_stats(self) -> None:
         with self._lock:
@@ -1408,19 +1416,25 @@ class Engine:
         layer = None
         if IP in packet:
             layer = packet[IP]
-            if layer.src in self.hosts:
-                host, direction = self.hosts[layer.src], "out"
-            elif layer.dst in self.hosts:
-                host, direction = self.hosts[layer.dst], "in"
+            # Resolve with .get, never "x in dict" then dict[x]: a concurrent
+            # scan() can delete the host between the test and the lookup and
+            # raise KeyError inside the sniffer callback.
+            host = self.hosts.get(layer.src)
+            if host is not None:
+                direction = "out"
+            else:
+                host = self.hosts.get(layer.dst)
+                direction = "in" if host is not None else ""
         elif IPv6 in packet:
             layer = packet[IPv6]
             with self._v6_lock:
                 src_ip = self._mac_by_v6.get(layer.src)
                 dst_ip = self._mac_by_v6.get(layer.dst)
-            if src_ip in self.hosts:
-                host, direction = self.hosts[src_ip], "out"
-            elif dst_ip in self.hosts:
-                host, direction = self.hosts[dst_ip], "in"
+            host = self.hosts.get(src_ip) if src_ip else None
+            if host is not None:
+                direction = "out"
+            elif dst_ip and self.hosts.get(dst_ip) is not None:
+                host, direction = self.hosts.get(dst_ip), "in"
             else:
                 # address not learned yet: fall back to the Ethernet MAC
                 host = self._host_by_mac(src_mac)

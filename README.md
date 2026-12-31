@@ -227,7 +227,24 @@ assets/netcut.ico    app + exe icon
 assets/version_info.txt  Windows version metadata
 data/                local vendor database
 docs/screenshot.png  desktop app screenshot
+tests/               unit tests (pure logic, no network)
 ```
+
+## Development
+
+Run the unit tests — they cover the parts that don't need a network card
+(vendor lookup, device classification, EUI-64 derivation, netmask decoding,
+the throttle's token bucket, target resolution and hostname cleaning). scapy is
+stubbed out when it isn't installed, so the suite runs anywhere, no admin or
+Npcap required:
+
+```
+pip install -r requirements-dev.txt
+pytest
+```
+
+CI runs the same suite on Linux and Windows across Python 3.11–3.13 on every
+push and pull request (`.github/workflows/ci.yml`).
 
 ## License
 
