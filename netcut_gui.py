@@ -86,6 +86,7 @@ class App:
         self.cut_for_var = tk.StringVar(value="60")
         self.alias_var = tk.StringVar()
         self.whitelist_var = tk.BooleanVar(value=False)
+        self.priority_var = tk.BooleanVar(value=False)
         self.status_var = tk.StringVar()
         self.detail_title = tk.StringVar(value="No device selected")
         self.detail_meta = tk.StringVar(value="Pick a row to see details and controls.")
@@ -428,6 +429,7 @@ class App:
         self.tree.tag_configure("cut", foreground=RED)
         self.tree.tag_configure("limited", foreground=AMBER)
         self.tree.tag_configure("trusted", foreground=GREEN)
+        self.tree.tag_configure("priority", foreground=ACCENT)
         self.tree.tag_configure("protected", foreground=BLUE)
         self.tree.tag_configure("online", foreground=TEXT)
         self.tree.tag_configure("hover", background="#152234")
@@ -444,6 +446,7 @@ class App:
             "cut": self._make_dot(RED),
             "limited": self._make_dot(AMBER),
             "trusted": self._make_dot(GREEN),
+            "priority": self._make_dot(ACCENT),
             "online": self._make_dot(MUTED),
         }
 
@@ -479,6 +482,8 @@ class App:
         self.menu.add_separator()
         self.menu.add_command(label="Whitelist / un-whitelist",
                               command=self.toggle_whitelist)
+        self.menu.add_command(label="Priority / un-prioritize",
+                              command=self.toggle_priority)
         self.menu.add_command(label="Copy IP", command=self.copy_ip)
         self.menu.add_command(label="Copy MAC", command=self.copy_mac)
         self.menu.add_separator()
@@ -552,6 +557,9 @@ class App:
         ttk.Checkbutton(action_row, text="Never cut", variable=self.whitelist_var,
                         style="Panel.TCheckbutton",
                         command=self.apply_whitelist).pack(side="left", padx=6)
+        ttk.Checkbutton(action_row, text="Priority", variable=self.priority_var,
+                        style="Panel.TCheckbutton",
+                        command=self.apply_priority).pack(side="left", padx=6)
         ttk.Button(action_row, text="Copy IP", style="Ghost.TButton",
                    command=self.copy_ip).pack(side="right", padx=4)
         ttk.Button(action_row, text="Copy MAC", style="Ghost.TButton",
@@ -712,6 +720,7 @@ class App:
         )
         self.alias_var.set(row["alias"])
         self.whitelist_var.set(row["whitelisted"])
+        self.priority_var.set(row.get("priority", False))
         self.limit_var.set(f"{row['limit']:g}" if row["limit"] else "")
         self._set_avatar(row)
         if row["protected"]:
@@ -720,6 +729,8 @@ class App:
             chip_text, chip_color = f"throttled · {row['limit']:g} kbps", AMBER
         elif row["poisoned"]:
             chip_text, chip_color = "cut off", RED
+        elif row.get("priority"):
+            chip_text, chip_color = "priority · others capped", ACCENT
         elif row["whitelisted"]:
             chip_text, chip_color = "never cut", GREEN
         else:
@@ -741,6 +752,8 @@ class App:
             color = AMBER
         elif row["poisoned"]:
             color = RED
+        elif row.get("priority"):
+            color = ACCENT
         elif row["whitelisted"]:
             color = GREEN
         else:
@@ -941,6 +954,23 @@ class App:
         self.log(self.engine.set_whitelist(ip, self.whitelist_var.get()))
         self.refresh()
 
+    def toggle_priority(self) -> None:
+        ip = self._selected()
+        if not ip:
+            return
+        row = self._row(ip)
+        value = not (row.get("priority") if row else False)
+        self.priority_var.set(value)
+        self.log(self.engine.set_priority(ip, value))
+        self.refresh()
+
+    def apply_priority(self) -> None:
+        ip = self._selected()
+        if not ip:
+            return
+        self.log(self.engine.set_priority(ip, self.priority_var.get()))
+        self.refresh()
+
     def toggle_pause(self) -> None:
         self.log(self.engine.set_paused(not self.engine.paused))
         self._sync_buttons()
@@ -1132,6 +1162,8 @@ class App:
                 state, tag = f"limit {row['limit']:g}k", "limited"
             elif row["poisoned"]:
                 state, tag = "cut", "cut"
+            elif row.get("priority"):
+                state, tag = "priority", "priority"
             elif row["whitelisted"]:
                 state, tag = "trusted", "trusted"
             else:

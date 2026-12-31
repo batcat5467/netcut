@@ -50,6 +50,10 @@ python netcut_gui.py
   relay with per-direction token buckets, for IPv4 and IPv6.
 - **Timed cut** — right-click → *Cut for 60 seconds / 5 min / 15 min* and it
   restores itself automatically.
+- **Priority** — mark a device *Priority* and every other controllable device
+  is capped so the favoured one keeps the shared uplink. A router-free tool
+  cannot raise one device's priority directly, so it makes room by throttling
+  the rest; clearing priority lifts exactly those caps. Persisted by MAC.
 - **Ping** — live latency per device, refreshed in the background, with a Ping
   action for an immediate check.
 - **Wake-on-LAN** — wake a sleeping device straight from the table.
@@ -148,7 +152,7 @@ python netcut.py protect
 ```
 
 Interactive commands: `scan`, `list`, `cut <ip|index|all>`, `resume <ip|index|all>`,
-`protect on|off`, `watch`, `export <file>`, `info`, `reset`, `quit`.
+`priority <ip> [on|off]`, `protect on|off`, `watch`, `export <file>`, `info`, `reset`, `quit`.
 
 ## How it works
 
@@ -165,9 +169,18 @@ replies in a synthetic 802.1Q header that breaks request/response pairing).
 
 **Cutting.** The target is told the gateway lives at this machine's MAC, and the
 gateway is told the target lives here too. With forwarding off, the target's
-traffic arrives and dies. The same is done for IPv6 with unsolicited neighbor
-advertisements, so IPv6 traffic is steered here as well. Resume sends the real
-ARP and NDP mappings back several times.
+traffic arrives and dies.
+
+IPv6 is cut the same way over neighbor discovery. Because the IPv6 default route
+points at the router's *link-local* address, netcut overrides the target's
+neighbor entry for that link-local with an unsolicited, router-flagged neighbor
+advertisement — so everything the device routes to the internet comes here and
+dies, even if it has never shown us one of its own global addresses. To address
+those advertisements correctly it first maps the neighborhood: pinging the
+all-nodes multicast makes every on-link device answer from its real link-local
+(which randomized interface identifiers otherwise hide), and a router
+solicitation pulls a fresh advertisement carrying the router's link-local. Resume
+sends the real ARP and NDP mappings back several times.
 
 **Resume on Wi-Fi.** Many access points drop frames whose Ethernet source MAC is
 not the sending station. The classic "real gateway" ARP reply, which spoofs the
@@ -227,7 +240,24 @@ assets/netcut.ico    app + exe icon
 assets/version_info.txt  Windows version metadata
 data/                local vendor database
 docs/screenshot.png  desktop app screenshot
+tests/               unit tests (pure logic, no network)
 ```
+
+## Development
+
+Run the unit tests — they cover the parts that don't need a network card
+(vendor lookup, device classification, EUI-64 derivation, netmask decoding,
+the throttle's token bucket, target resolution and hostname cleaning). scapy is
+stubbed out when it isn't installed, so the suite runs anywhere, no admin or
+Npcap required:
+
+```
+pip install -r requirements-dev.txt
+pytest
+```
+
+CI runs the same suite on Linux and Windows across Python 3.11–3.13 on every
+push and pull request (`.github/workflows/ci.yml`).
 
 ## License
 
