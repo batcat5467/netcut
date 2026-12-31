@@ -150,3 +150,49 @@ def test_token_bucket_unlimited_host_is_not_relayed():
     eng._buckets = {}
     eng.hosts = {"10.0.0.6": Host(ip="10.0.0.6", mac="ff:ff:ff:ff:ff:ff", limit_kbps=0.0)}
     assert eng._allow("10.0.0.6", "out", 100) is False
+
+
+# --- IPv6 cut ----------------------------------------------------------------
+def _v6_engine() -> Engine:
+    import threading
+
+    eng = _bare_engine()
+    eng.cfg = _cfg()
+    eng._v6_lock = threading.Lock()
+    eng._v6_by_mac = {}
+    eng._ll_by_mac = {}
+    eng._gateway_ll = ""
+    return eng
+
+
+def test_v6_poison_fires_without_learned_global_addresses():
+    # Regression: the old build returned no frames (and so never cut IPv6)
+    # unless it had already observed the victim's global IPv6 traffic. The
+    # victim's router neighbour entry must be poisoned regardless.
+    eng = _v6_engine()
+    host = Host(ip="192.168.1.5", mac="cc:cc:cc:cc:cc:cc")
+    frames = eng._v6_poison_frames(host)
+    assert len(frames) >= 1
+    assert eng._v6_restore_frames(host)  # and it can be undone
+
+
+def test_v6_poison_prefers_learned_link_local():
+    eng = _v6_engine()
+    host = Host(ip="192.168.1.5", mac="cc:cc:cc:cc:cc:cc")
+    # a randomized link-local that EUI-64 could never guess
+    eng._ll_by_mac["cc:cc:cc:cc:cc:cc"] = "fe80::dead:beef:cafe:1"
+    assert eng._victim_link_local(host) == "fe80::dead:beef:cafe:1"
+
+
+def test_v6_poison_needs_a_gateway():
+    eng = _v6_engine()
+    eng.cfg.gateway_mac = ""  # nothing to impersonate
+    host = Host(ip="192.168.1.5", mac="cc:cc:cc:cc:cc:cc")
+    assert eng._v6_poison_frames(host) == []
+
+
+def test_gateway_link_local_prefers_learned():
+    eng = _v6_engine()
+    assert eng.gateway_link_local().startswith("fe80::")  # EUI-64 fallback
+    eng._gateway_ll = "fe80::1"
+    assert eng.gateway_link_local() == "fe80::1"

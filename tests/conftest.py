@@ -42,13 +42,16 @@ def _install_scapy_stub() -> None:
             return False
 
     for name in (
-        "ARP", "Ether", "ICMPv6ND_NA", "ICMPv6NDOptDstLLAddr",
+        "ARP", "Ether", "ICMPv6EchoRequest", "ICMPv6ND_NA", "ICMPv6ND_RS",
+        "ICMPv6NDOptDstLLAddr", "ICMPv6NDOptSrcLLAddr",
         "IP", "IPv6", "Raw", "BOOTP", "DNS", "DNSQR", "UDP",
     ):
         setattr(allmod, name, type(name, (_Packet,), {}))
 
     def _noop(*args, **kwargs):
         return None
+
+    allmod.in6_getifaddr = lambda *a, **k: []
 
     class _AsyncSniffer:
         def __init__(self, *args, **kwargs):
